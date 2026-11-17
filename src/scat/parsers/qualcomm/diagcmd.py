@@ -187,6 +187,7 @@ class diag_log_code_gsm(IntEnum):
     LOG_GPRS_RR_PACKET_SI_1_C = 0x1fd               # 0x51FD GPRS RR Packet System Information 1
     LOG_GPRS_RR_PACKET_SI_2_C = 0x1fe               # 0x51FE GPRS RR Packet System Information 2
     LOG_GPRS_RR_PACKET_SI_3_C = 0x1ff               # 0x51FF GPRS RR Packet System Information 3
+    LOG_GPRS_LLC_ME_INFO_C = 0x212                  # 0x5212 GPRS LLC ME Information
     LOG_GPRS_MAC_SIGNALING_MESSACE_C = 0x226        # 0x5226 GPRS MAC Signaling Message
     LOG_GPRS_SM_GMM_OTA_SIGNALING_MESSAGE_C = 0x230 # 0x5230 GPRS SM/GMM OTA Signaling Message
 
@@ -453,6 +454,7 @@ def log_mask_scat_gsm(num_max_items=0x0ff7, layers=[]):
         diag_log_code_gsm.LOG_GSM_L1_SCELL_AUX_MEASUREMENTS_C,
         diag_log_code_gsm.LOG_GSM_L1_NCELL_AUX_MEASUREMENTS_C,
         diag_log_code_gsm.LOG_GSM_RR_CELL_INFORMATION_C,
+        diag_log_code_gsm.LOG_GPRS_LLC_ME_INFO_C,
         diag_log_code_gsm.LOG_GSM_DSDS_L1_FCCH_ACQUISITION_C,
         diag_log_code_gsm.LOG_GSM_DSDS_L1_SCH_ACQUISITION_C,
         diag_log_code_gsm.LOG_GSM_DSDS_L1_BURST_METRICS_C,
