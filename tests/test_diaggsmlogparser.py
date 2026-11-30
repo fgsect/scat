@@ -198,5 +198,43 @@ GSM Neighbor Cell Aux 2: ARFCN: 16/BC: 8, RxPwr: -111.38''',
         }
         self.assertDictEqual(result, expected) # type: ignore
 
+    def test_parse_gprs_llc_me_info(self):
+        # Payloads taken from a real GPRS attach (GEA/0 network); the 8 ciphering
+        # key bytes are replaced with a dummy value.
+        dummy_key = '0011223344556677'
+
+        # Before ciphering is negotiated: foreign TLLI, GEA algorithm not set (0xff)
+        payload = binascii.unhexlify('010029766ca6ffffffffff' + dummy_key + '00000000')
+        pkt_header = self.log_header(cmd_code=0x10, reserved=0, length1=len(payload) + 12, length2=len(payload) + 12,
+                                     log_id=diagcmd.diag_log_get_gsm_item_id(diagcmd.diag_log_code_gsm.LOG_GPRS_LLC_ME_INFO_C), timestamp=0)
+        result = self.parser.parse_gprs_llc_me_info(pkt_header, payload, dict())
+        expected = {
+            'stdout': 'GPRS LLC ME Info: State: 1, XID Version: 0, TLLI New/Old: 0xa66c7629/0xffffffff, GEA Algorithm: 255, IOV-UI: 0x00000000',
+            'radio_id': 0,
+            'ts': datetime.datetime(1980, 1, 6, 0, 0, tzinfo=datetime.timezone.utc)
+        }
+        self.assertDictEqual(result, expected) # type: ignore
+
+        # After Attach Accept: new local TLLI, old foreign TLLI, GEA/0
+        payload = binascii.unhexlify('010029766cf629766ca600' + dummy_key + '00000000')
+        pkt_header = self.log_header(cmd_code=0x10, reserved=0, length1=len(payload) + 12, length2=len(payload) + 12,
+                                     log_id=diagcmd.diag_log_get_gsm_item_id(diagcmd.diag_log_code_gsm.LOG_GPRS_LLC_ME_INFO_C), timestamp=0)
+        result = self.parser.parse_gprs_llc_me_info(pkt_header, payload, dict())
+        expected = {
+            'stdout': 'GPRS LLC ME Info: State: 1, XID Version: 0, TLLI New/Old: 0xf66c7629/0xa66c7629, GEA Algorithm: 0, IOV-UI: 0x00000000',
+            'radio_id': 0,
+            'ts': datetime.datetime(1980, 1, 6, 0, 0, tzinfo=datetime.timezone.utc)
+        }
+        self.assertDictEqual(result, expected) # type: ignore
+        # The ciphering key must not be printed
+        self.assertNotIn(dummy_key, result['stdout'].lower())
+
+        # Truncated payload
+        payload = binascii.unhexlify('010029766cf629766ca600')
+        pkt_header = self.log_header(cmd_code=0x10, reserved=0, length1=len(payload) + 12, length2=len(payload) + 12,
+                                     log_id=diagcmd.diag_log_get_gsm_item_id(diagcmd.diag_log_code_gsm.LOG_GPRS_LLC_ME_INFO_C), timestamp=0)
+        result = self.parser.parse_gprs_llc_me_info(pkt_header, payload, dict())
+        self.assertIsNone(result)
+
 if __name__ == '__main__':
     unittest.main()
