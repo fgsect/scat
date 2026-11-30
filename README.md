@@ -117,6 +117,14 @@ $ scat -t sec -d test.sdm
 $ scat -t hisi -d test.lpd
 ```
 
+Experimental: Qualcomm baseband logs from iOS devices (`log-bb-*-qdss` directories
+with `0x????????.bin` segments) can be read directly, by passing either the
+directory or the segment files:
+
+```
+$ scat -t qc -d log-bb-2026-11-13-22-34-48-956-qdss
+```
+
 ### Tested Devices
 
 Please see the [wiki page](https://github.com/fgsect/scat/wiki/Devices).

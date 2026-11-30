@@ -28,6 +28,7 @@ from scat.writers.abstractwriter import AbstractWriter
 from scat.parsers.abstractparser import AbstractParser
 
 from scat.parsers.qualcomm import diagcmd
+from scat.parsers.qualcomm import qdss
 from scat.parsers.qualcomm.diaggsmlogparser import DiagGsmLogParser
 from scat.parsers.qualcomm.diagwcdmalogparser import DiagWcdmaLogParser
 from scat.parsers.qualcomm.diagumtslogparser import DiagUmtsLogParser
@@ -94,6 +95,10 @@ class QualcommParser(AbstractParser):
         self.logger = logging.getLogger('scat.qualcommparser')
 
         self.parse_errors = {}
+        self.qdss_decoder = None
+        self.qdss_last_index = None
+        self.qdss_segments = 0
+        self.qdss_streams = 0
 
         self.diag_log_parsers = [DiagGsmLogParser(self),
             DiagWcdmaLogParser(self), DiagUmtsLogParser(self),
@@ -669,8 +674,60 @@ class QualcommParser(AbstractParser):
             if parse_result is not None:
                 self.postprocess_parse_result(parse_result)
 
+    # Experimental QDSS parser for iOS baseband log segments (0x????????.bin).
+    # Consecutive segments form one continuous trace stream.
+    def parse_qdss(self, index: int):
+        if self.qdss_decoder is None:
+            self.logger.log(logging.WARNING, 'QDSS dump support is experimental')
+            self.qdss_decoder = qdss.QdssDecoder()
+
+        if self.qdss_last_index is not None and index != self.qdss_last_index + 1:
+            self.logger.log(logging.DEBUG, 'QDSS: segment {:#010x} does not follow {:#010x}, starting a new stream'.format(index, self.qdss_last_index))
+            self.finish_qdss_stream()
+        if self.qdss_last_index is None:
+            self.logger.log(logging.INFO, 'Reading QDSS stream starting at {}'.format(self.io_device.fname))
+            self.qdss_streams += 1
+        self.qdss_last_index = index
+        self.qdss_segments += 1
+
+        while True:
+            buf = self.io_device.read(0x100000)
+            if len(buf) == 0:
+                break
+            for pkt in self.qdss_decoder.feed(buf):
+                parse_result = self.parse_diag(pkt, hdlc_encoded=False, has_crc=False)
+                if parse_result is not None:
+                    self.postprocess_parse_result(parse_result)
+
+    def finish_qdss_stream(self):
+        if self.qdss_decoder is None or self.qdss_last_index is None:
+            return
+        for pkt in self.qdss_decoder.flush():
+            parse_result = self.parse_diag(pkt, hdlc_encoded=False, has_crc=False)
+            if parse_result is not None:
+                self.postprocess_parse_result(parse_result)
+        self.qdss_last_index = None
+
+    def log_qdss_summary(self):
+        if self.qdss_decoder is None:
+            return
+        stats = self.qdss_decoder.stats
+        dropped = stats['invalid_pkt'] + stats['pkt_incomplete'] + stats['body_without_header']
+        self.logger.log(logging.INFO, 'QDSS: {} segments in {} streams, {} DIAG packets decoded, {} dropped'.format(
+            self.qdss_segments, self.qdss_streams, stats['pkt'], dropped))
+        self.logger.log(logging.DEBUG, 'QDSS decoder statistics: {}'.format(
+            ', '.join('{}: {}'.format(k, v) for k, v in sorted(stats.items()))))
+
     def read_dump(self) -> None:
         while self.io_device.file_available:
+            qdss_index = qdss.segment_index(self.io_device.fname)
+            if qdss_index is not None:
+                self.logger.log(logging.DEBUG, "Reading from {}".format(self.io_device.fname))
+                self.parse_qdss(qdss_index)
+                self.io_device.open_next_file()
+                continue
+
+            self.finish_qdss_stream()
             self.logger.log(logging.INFO, "Reading from {}".format(self.io_device.fname))
             if self.io_device.fname.find('.qmdl') > 0:
                 self.run_diag()
@@ -683,6 +740,8 @@ class QualcommParser(AbstractParser):
                 self.run_diag()
             self.io_device.open_next_file()
 
+        self.finish_qdss_stream()
+        self.log_qdss_summary()
         self.log_parse_error_summary()
 
     def postprocess_parse_result(self, parse_result: dict[str, Any]):
