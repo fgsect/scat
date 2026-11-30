@@ -18,6 +18,7 @@ import os, sys
 import re
 import scat.util as util
 import struct
+import traceback
 import uuid
 import zlib
 from typing import Any
@@ -91,6 +92,8 @@ class QualcommParser(AbstractParser):
         self.shortname = 'qc'
 
         self.logger = logging.getLogger('scat.qualcommparser')
+
+        self.parse_errors = {}
 
         self.diag_log_parsers = [DiagGsmLogParser(self),
             DiagWcdmaLogParser(self), DiagUmtsLogParser(self),
@@ -485,6 +488,41 @@ class QualcommParser(AbstractParser):
                     self.logger.log(logging.DEBUG, util.xxd(pkt))
             pkt = pkt[:-2]
 
+        if len(pkt) < 1:
+            return None
+
+        # A single malformed or unexpected packet should not abort the whole run
+        try:
+            return self.dispatch_diag(pkt, args)
+        except Exception as e:
+            self.report_parse_error(pkt, e)
+            return None
+
+    def report_parse_error(self, pkt: bytes, e: Exception) -> None:
+        if pkt[0] == diagcmd.DIAG_LOG_F and len(pkt) >= 8:
+            item = 'DIAG log item {:#06x}'.format(struct.unpack('<H', pkt[6:8])[0])
+        else:
+            item = 'DIAG command {:#04x}'.format(pkt[0])
+        key = (item, '{}: {}'.format(type(e).__name__, e)[:100])
+        count = self.parse_errors.get(key, 0)
+        self.parse_errors[key] = count + 1
+
+        msg = 'Error while parsing {}, skipping packet: {}: {}'.format(item, type(e).__name__, e)
+        if count == 0:
+            self.logger.log(logging.WARNING, msg + ' (repeated errors are logged at debug level)')
+        else:
+            self.logger.log(logging.DEBUG, msg)
+        self.logger.log(logging.DEBUG, traceback.format_exc())
+        self.logger.log(logging.DEBUG, util.xxd(pkt))
+
+    def log_parse_error_summary(self) -> None:
+        if len(self.parse_errors) == 0:
+            return
+        self.logger.log(logging.WARNING, 'Skipped {} packets due to parser errors:'.format(sum(self.parse_errors.values())))
+        for (item, err), count in sorted(self.parse_errors.items(), key=lambda x: -x[1]):
+            self.logger.log(logging.WARNING, '  {} x {}: {}'.format(count, item, err))
+
+    def dispatch_diag(self, pkt: bytes, args = None) -> dict[str, Any] | None:
         if pkt[0] == diagcmd.DIAG_VERNO_F:
             return self.parse_diag_version(pkt)
         elif pkt[0] == diagcmd.DIAG_LOG_F:
@@ -644,6 +682,8 @@ class QualcommParser(AbstractParser):
                 self.logger.log(logging.INFO, 'Unknown baseband dump type, assuming QMDL')
                 self.run_diag()
             self.io_device.open_next_file()
+
+        self.log_parse_error_summary()
 
     def postprocess_parse_result(self, parse_result: dict[str, Any]):
         if 'radio_id' in parse_result:
