@@ -108,5 +108,18 @@ class TestQualcommParser(unittest.TestCase):
         expected_cp = binascii.unhexlify('0204100000000000000000000000000012d544aa0009c7e8000000000000000000000000000000000000000000000000393530390000000000000000000000006c74655f6d6c315f6d642e6300000000000000000000000000000000000000000000093f53656e7420496e697420416371205265713b2065617266636e203234353320667265715f3130304b487a2038373433206d61785f667265715f6f6666736574203133353030202074617267657465645f6163715f666c61672030207461726765745f6369642030206d61782068662034206e756d5f626c6f636b65645f63656c6c73203020667363616e206d6f64653a2030')
         self.assertEqual(result['cp'][0], expected_cp) # type: ignore
 
+    def test_parse_diag_error_is_caught(self):
+        parser = QualcommParser()
+        # LTE MIB (0xb0c1) version 3 with a body shorter than expected
+        payload = binascii.unhexlify('100017001700c1b000000000000000000302320019000030021e01')
+        with self.assertLogs('scat.qualcommparser', level='WARNING') as cm:
+            result = parser.parse_diag(payload, hdlc_encoded=False, has_crc=False)
+            result = parser.parse_diag(payload, hdlc_encoded=False, has_crc=False)
+        self.assertIsNone(result)
+        # Only the first occurrence is logged as a warning
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn('DIAG log item 0xb0c1', cm.output[0])
+        self.assertEqual(sum(parser.parse_errors.values()), 2)
+
 if __name__ == '__main__':
     unittest.main()

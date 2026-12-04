@@ -5,6 +5,7 @@ import scat.iodevices
 import scat.writers
 import scat.parsers
 import scat.parsers.abstractparser
+import scat.parsers.qualcomm.qdss
 
 import argparse
 import faulthandler
@@ -70,7 +71,7 @@ def scat_main():
     input_group.add_argument('-s', '--serial', help='Use serial diagnostic port')
     input_group.add_argument('-u', '--usb', action='store_true', help='Use USB diagnostic port')
     input_group.add_argument('-T', '--tcp', metavar='HOST:PORT', help='Use tcp socket diagnostic port (adress:port)')
-    input_group.add_argument('-d', '--dump', help='Read from baseband dump (QMDL, SDM, LPD)', nargs='*')
+    input_group.add_argument('-d', '--dump', help='Read from baseband dump (QMDL, SDM, LPD, experimental: iOS QDSS directory or 0x*.bin segments)', nargs='*')
 
     serial_group = parser.add_argument_group('Serial device settings')
     serial_group.add_argument('-b', '--baudrate', help='Set the serial baud rate', type=int, default=115200)
@@ -165,7 +166,14 @@ def scat_main():
             io_device.set_configuration(args.config)
         io_device.claim_interface(args.interface)
     elif args.dump:
-        io_device = scat.iodevices.FileIO(args.dump)
+        dump_files = args.dump
+        if args.type == 'qc':
+            # Directories are accepted for QDSS dumps, which consist of many segment files
+            dump_files = scat.parsers.qualcomm.qdss.expand_dump_paths(args.dump)
+            if len(dump_files) == 0:
+                print('Error: no QDSS segment files (0x????????.bin) found in {}'.format(', '.join(args.dump)))
+                sys.exit(1)
+        io_device = scat.iodevices.FileIO(dump_files)
     else:
         print('Error: no device specified.')
         sys.exit(1)

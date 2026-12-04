@@ -18,6 +18,7 @@ import os, sys
 import re
 import scat.util as util
 import struct
+import traceback
 import uuid
 import zlib
 from typing import Any
@@ -27,6 +28,7 @@ from scat.writers.abstractwriter import AbstractWriter
 from scat.parsers.abstractparser import AbstractParser
 
 from scat.parsers.qualcomm import diagcmd
+from scat.parsers.qualcomm import qdss
 from scat.parsers.qualcomm.diaggsmlogparser import DiagGsmLogParser
 from scat.parsers.qualcomm.diagwcdmalogparser import DiagWcdmaLogParser
 from scat.parsers.qualcomm.diagumtslogparser import DiagUmtsLogParser
@@ -91,6 +93,12 @@ class QualcommParser(AbstractParser):
         self.shortname = 'qc'
 
         self.logger = logging.getLogger('scat.qualcommparser')
+
+        self.parse_errors = {}
+        self.qdss_decoder = None
+        self.qdss_last_index = None
+        self.qdss_segments = 0
+        self.qdss_streams = 0
 
         self.diag_log_parsers = [DiagGsmLogParser(self),
             DiagWcdmaLogParser(self), DiagUmtsLogParser(self),
@@ -485,6 +493,41 @@ class QualcommParser(AbstractParser):
                     self.logger.log(logging.DEBUG, util.xxd(pkt))
             pkt = pkt[:-2]
 
+        if len(pkt) < 1:
+            return None
+
+        # A single malformed or unexpected packet should not abort the whole run
+        try:
+            return self.dispatch_diag(pkt, args)
+        except Exception as e:
+            self.report_parse_error(pkt, e)
+            return None
+
+    def report_parse_error(self, pkt: bytes, e: Exception) -> None:
+        if pkt[0] == diagcmd.DIAG_LOG_F and len(pkt) >= 8:
+            item = 'DIAG log item {:#06x}'.format(struct.unpack('<H', pkt[6:8])[0])
+        else:
+            item = 'DIAG command {:#04x}'.format(pkt[0])
+        key = (item, '{}: {}'.format(type(e).__name__, e)[:100])
+        count = self.parse_errors.get(key, 0)
+        self.parse_errors[key] = count + 1
+
+        msg = 'Error while parsing {}, skipping packet: {}: {}'.format(item, type(e).__name__, e)
+        if count == 0:
+            self.logger.log(logging.WARNING, msg + ' (repeated errors are logged at debug level)')
+        else:
+            self.logger.log(logging.DEBUG, msg)
+        self.logger.log(logging.DEBUG, traceback.format_exc())
+        self.logger.log(logging.DEBUG, util.xxd(pkt))
+
+    def log_parse_error_summary(self) -> None:
+        if len(self.parse_errors) == 0:
+            return
+        self.logger.log(logging.WARNING, 'Skipped {} packets due to parser errors:'.format(sum(self.parse_errors.values())))
+        for (item, err), count in sorted(self.parse_errors.items(), key=lambda x: -x[1]):
+            self.logger.log(logging.WARNING, '  {} x {}: {}'.format(count, item, err))
+
+    def dispatch_diag(self, pkt: bytes, args = None) -> dict[str, Any] | None:
         if pkt[0] == diagcmd.DIAG_VERNO_F:
             return self.parse_diag_version(pkt)
         elif pkt[0] == diagcmd.DIAG_LOG_F:
@@ -631,8 +674,60 @@ class QualcommParser(AbstractParser):
             if parse_result is not None:
                 self.postprocess_parse_result(parse_result)
 
+    # Experimental QDSS parser for iOS baseband log segments (0x????????.bin).
+    # Consecutive segments form one continuous trace stream.
+    def parse_qdss(self, index: int):
+        if self.qdss_decoder is None:
+            self.logger.log(logging.WARNING, 'QDSS dump support is experimental')
+            self.qdss_decoder = qdss.QdssDecoder()
+
+        if self.qdss_last_index is not None and index != self.qdss_last_index + 1:
+            self.logger.log(logging.DEBUG, 'QDSS: segment {:#010x} does not follow {:#010x}, starting a new stream'.format(index, self.qdss_last_index))
+            self.finish_qdss_stream()
+        if self.qdss_last_index is None:
+            self.logger.log(logging.INFO, 'Reading QDSS stream starting at {}'.format(self.io_device.fname))
+            self.qdss_streams += 1
+        self.qdss_last_index = index
+        self.qdss_segments += 1
+
+        while True:
+            buf = self.io_device.read(0x100000)
+            if len(buf) == 0:
+                break
+            for pkt in self.qdss_decoder.feed(buf):
+                parse_result = self.parse_diag(pkt, hdlc_encoded=False, has_crc=False)
+                if parse_result is not None:
+                    self.postprocess_parse_result(parse_result)
+
+    def finish_qdss_stream(self):
+        if self.qdss_decoder is None or self.qdss_last_index is None:
+            return
+        for pkt in self.qdss_decoder.flush():
+            parse_result = self.parse_diag(pkt, hdlc_encoded=False, has_crc=False)
+            if parse_result is not None:
+                self.postprocess_parse_result(parse_result)
+        self.qdss_last_index = None
+
+    def log_qdss_summary(self):
+        if self.qdss_decoder is None:
+            return
+        stats = self.qdss_decoder.stats
+        dropped = stats['invalid_pkt'] + stats['pkt_incomplete'] + stats['body_without_header']
+        self.logger.log(logging.INFO, 'QDSS: {} segments in {} streams, {} DIAG packets decoded, {} dropped'.format(
+            self.qdss_segments, self.qdss_streams, stats['pkt'], dropped))
+        self.logger.log(logging.DEBUG, 'QDSS decoder statistics: {}'.format(
+            ', '.join('{}: {}'.format(k, v) for k, v in sorted(stats.items()))))
+
     def read_dump(self) -> None:
         while self.io_device.file_available:
+            qdss_index = qdss.segment_index(self.io_device.fname)
+            if qdss_index is not None:
+                self.logger.log(logging.DEBUG, "Reading from {}".format(self.io_device.fname))
+                self.parse_qdss(qdss_index)
+                self.io_device.open_next_file()
+                continue
+
+            self.finish_qdss_stream()
             self.logger.log(logging.INFO, "Reading from {}".format(self.io_device.fname))
             if self.io_device.fname.find('.qmdl') > 0:
                 self.run_diag()
@@ -644,6 +739,10 @@ class QualcommParser(AbstractParser):
                 self.logger.log(logging.INFO, 'Unknown baseband dump type, assuming QMDL')
                 self.run_diag()
             self.io_device.open_next_file()
+
+        self.finish_qdss_stream()
+        self.log_qdss_summary()
+        self.log_parse_error_summary()
 
     def postprocess_parse_result(self, parse_result: dict[str, Any]):
         if 'radio_id' in parse_result:
