@@ -51,6 +51,7 @@ class DiagGsmLogParser:
             i(c.LOG_GSM_RR_CELL_INFORMATION_C): lambda x, y, z: self.parse_gsm_cell_info(x, y, z),
 
             # GPRS
+            i(c.LOG_GPRS_LLC_ME_INFO_C): lambda x, y, z: self.parse_gprs_llc_me_info(x, y, z),
             i(c.LOG_GPRS_MAC_SIGNALING_MESSACE_C): lambda x, y, z: self.parse_gprs_mac(x, y, z),
             i(c.LOG_GPRS_SM_GMM_OTA_SIGNALING_MESSAGE_C): lambda x, y, z: self.parse_gprs_ota(x, y, z),
 
@@ -414,6 +415,26 @@ class DiagGsmLogParser:
                 sub_type = channel_gsmtap)
 
         return {'layer': 'mac', 'cp': [gsmtap_hdr + l3_message], 'ts': pkt_ts, 'radio_id': radio_id}
+
+    def parse_gprs_llc_me_info(self, pkt_header, pkt_body: bytes, args: dict):
+        pkt_ts = util.parse_qxdm_ts(pkt_header.timestamp)
+        radio_id = 0
+        if args is not None and 'radio_id' in args:
+            radio_id = args['radio_id']
+
+        item_struct = namedtuple('QcDiagGprsLlcMeInfo', 'state xid_version tlli_new tlli_old gea_alg gea_key iov_ui')
+        item_fmt = '<BBIIB8sI'
+        if len(pkt_body) < struct.calcsize(item_fmt):
+            if self.parent:
+                self.parent.logger.log(logging.WARNING, 'GPRS LLC ME Info: payload too short ({} < {})'.format(len(pkt_body), struct.calcsize(item_fmt)))
+                self.parent.logger.log(logging.DEBUG, util.xxd(pkt_body))
+            return None
+        item = item_struct._make(struct.unpack(item_fmt, pkt_body[0:struct.calcsize(item_fmt)]))
+
+        # The ciphering key (item.gea_key) is parsed but intentionally not printed.
+        return {'stdout': 'GPRS LLC ME Info: State: {}, XID Version: {}, TLLI New/Old: 0x{:08x}/0x{:08x}, GEA Algorithm: {}, IOV-UI: 0x{:08x}'.format(
+                    item.state, item.xid_version, item.tlli_new, item.tlli_old, item.gea_alg, item.iov_ui),
+                'radio_id': radio_id, 'ts': pkt_ts}
 
     def parse_gprs_ota(self, pkt_header, pkt_body: bytes, args: dict):
         radio_id = 0
